@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.zh.gugu5
 
 import android.util.Base64
+import android.webkit.WebResourceResponse
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -12,12 +13,16 @@ import keiyoushi.network.get
 import keiyoushi.source.KeiSource
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.runWebView
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.ByteArrayInputStream
 import java.nio.charset.Charset
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * 古古漫画 is a directory site running qingtiancms (qTcms). Manga pages come in two templates: a newer
@@ -132,14 +137,40 @@ abstract class Gugu5 : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val html = fetchHtml(getChapterUrl(chapter))
-        val encoded = IMAGE_LIST_REGEX.find(html)?.groupValues?.get(1)
-            ?: throw Exception("找不到图片列表，页面结构可能已更改")
+        val url = getChapterUrl(chapter)
+        val encoded = try {
+            IMAGE_LIST_REGEX.find(fetchHtml(url))?.groupValues?.get(1)
+        } catch (_: BrowserCheckException) {
+            null
+        } ?: imageListViaWebView(url)
         val decoded = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
         return decoded.split(IMAGE_SEPARATOR)
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.endsWith(PROMO_IMAGE) }
             .mapIndexed { index, imageUrl -> Page(index, imageUrl = realImageUrl(imageUrl)) }
+    }
+
+    // 漫画大全's chapter pages sit behind a browser check that plain requests can't pass: a 403
+    // page that reloads itself until the browser is trusted. Open the chapter in a real WebView
+    // instead and read the image list variable the page defines. Images are not loaded, only the list.
+    private suspend fun imageListViaWebView(url: String): String = runWebView(timeout = 30.seconds) {
+        interceptRequest { request ->
+            if (IMAGE_EXTENSION_REGEX.containsMatchIn(request.url.path.orEmpty())) {
+                WebResourceResponse("image/gif", null, ByteArrayInputStream(ByteArray(0)))
+            } else {
+                null
+            }
+        }
+        loadUrl(url)
+        poll {
+            evaluateJs(IMAGE_LIST_JS) { result ->
+                when (val value = runCatching { result.parseAs<String>() }.getOrNull()) {
+                    null, "" -> Unit
+                    VERIFICATION_MARKER -> reject(Exception(verificationMessage(url.toHttpUrl().host)))
+                    else -> resolve(value)
+                }
+            }
+        }
     }
 
     // Mirrors f_qTcms_Pic_curUrl_realpic() in the site's show.js, which moves images off dead hosts.
@@ -153,13 +184,29 @@ abstract class Gugu5 : KeiSource() {
     // Newer pages are UTF-8 (with BOM) while legacy pages and the reader declare GB2312 in a meta tag
     // but may contain GBK-only characters, so decode those as GBK.
     private suspend fun fetchHtml(url: String): String {
-        val bytes = client.get(url).use { it.body.bytes() }
+        val bytes = client.get(url, ensureSuccess = false).use { response ->
+            val body = response.body.bytes()
+            val text = String(body, Charsets.ISO_8859_1)
+            // The sites' firewall answers some requests with a 「滑动验证」 page whose slider loads
+            // from /huadong_<hash>.js. Passing it once in WebView sets a cookie the app shares.
+            if (text.contains(VERIFICATION_SCRIPT)) throw Exception(verificationMessage(response.request.url.host))
+            if (response.code == 403 && text.contains(RELOAD_SCRIPT)) throw BrowserCheckException()
+            if (!response.isSuccessful) throw Exception("HTTP error ${response.code}")
+            body
+        }
         val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
         val charset = if (GB_CHARSET_REGEX.containsMatchIn(head)) GBK else Charsets.UTF_8
         return String(bytes, charset).removePrefix("\uFEFF")
     }
 
     private suspend fun fetchDocument(url: String): Document = fetchHtml(url).asJsoup(url)
+
+    private fun verificationMessage(host: String): String {
+        val site = if (host == YUEMAN_URL.toHttpUrl().host) "漫画大全" else "古古漫画"
+        return "${site}要求人机验证：请在WebView（地球图标）中打开$site，完成滑动验证后再试"
+    }
+
+    private class BrowserCheckException : Exception("漫画大全要求浏览器验证")
 
     override fun getFilterList(data: JsonElement?): FilterList = FilterList(CategoryFilter())
 
@@ -170,6 +217,12 @@ abstract class Gugu5 : KeiSource() {
 
         // "Please bookmark reman.cc" banner appended to some chapters.
         private const val PROMO_IMAGE = "reman.cc/reman.jpg"
+        private const val VERIFICATION_SCRIPT = "/huadong_"
+        private const val RELOAD_SCRIPT = "window.location.href"
+        private const val VERIFICATION_MARKER = "#verify"
+        private const val IMAGE_LIST_JS = "(function(){if(typeof qTcms_S_m_murl_e==='string')return qTcms_S_m_murl_e;" +
+            "return document.documentElement.innerHTML.indexOf('/huadong_')>=0?'$VERIFICATION_MARKER':''})()"
+        private val IMAGE_EXTENSION_REGEX = Regex("""\.(?:jpe?g|png|webp|gif)$""", RegexOption.IGNORE_CASE)
         private const val EXTERNAL_ONLY_NOTICE = "※ 本漫画的章节只链接到第三方网站（如腾讯动漫），无法在此阅读。"
         private val MANGA_PATH_REGEX = Regex("""^/o/([^/]+)/?""")
         private val CHAPTER_PATH_REGEX = Regex("""/[pn]/\d+/\d+\.html""")
