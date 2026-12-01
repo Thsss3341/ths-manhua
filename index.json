@@ -11,13 +11,13 @@
         "name": "Gugu5",
         "packageName": "eu.kanade.tachiyomi.extension.zh.gugu5",
         "resources": {
-          "apkUrl": "https://raw.githubusercontent.com/Thsss3341/ths-manhua/repo/apk/tachiyomi-zh.gugu5-v1.6.3.apk",
+          "apkUrl": "https://raw.githubusercontent.com/Thsss3341/ths-manhua/repo/apk/tachiyomi-zh.gugu5-v1.6.4.apk",
           "iconUrl": "https://raw.githubusercontent.com/Thsss3341/ths-manhua/repo/icon/eu.kanade.tachiyomi.extension.zh.gugu5.png",
-          "jarUrl": "https://raw.githubusercontent.com/Thsss3341/ths-manhua/repo/jar/tachiyomi-zh.gugu5-v1.6.3.jar"
+          "jarUrl": "https://raw.githubusercontent.com/Thsss3341/ths-manhua/repo/jar/tachiyomi-zh.gugu5-v1.6.4.jar"
         },
         "extensionLib": "1.6",
-        "versionCode": "106003",
-        "versionName": "1.6.3",
+        "versionCode": "106004",
+        "versionName": "1.6.4",
         "contentWarning": "CONTENT_WARNING_SAFE",
         "sources": [
           {
